@@ -1,0 +1,63 @@
+name: Mirror published media
+on:
+  schedule:
+    - cron: '23,53 * * * *'
+  workflow_dispatch:
+    inputs:
+      check_all:
+        type: boolean
+        default: false
+        description: Verify every public image
+concurrency:
+  group: media-sync
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      contents: write
+    outputs:
+      deploy: ${{ steps.publish.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 sync.py
+      - id: publish
+        run: |
+          set -euo pipefail
+          git add media media-index.json
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm "Mirror verified reader media"
+            git push origin HEAD:main
+          elif [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]] && curl -fsS --max-time 15 https://zwphhxx.github.io/global-news-media/media-index.json | cmp -s - media-index.json; then
+            exit 0
+          fi
+          mkdir site
+          cp -r media media-index.json site/
+          printf '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>全球新闻动态 · 图片</title><a href="/global-news-digest/">返回全球新闻动态</a></html>' >site/index.html
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.publish.outputs.deploy == 'true'
+        with:
+          path: site
+  publish:
+    needs: sync
+    if: needs.sync.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: github-pages
+    permissions:
+      pages: write
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/deploy-pages@v4
+      - run: python3 sync.py --verify
+        env:
+          CHECK_ALL: ${{ inputs.check_all }}
